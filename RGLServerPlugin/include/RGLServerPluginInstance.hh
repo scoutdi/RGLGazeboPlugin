@@ -62,6 +62,7 @@ public:
 
 private:
     bool LoadConfiguration(const std::shared_ptr<const sdf::Element>& sdf);
+    bool LoadNoiseConfiguration(const std::shared_ptr<const sdf::Element>& sdf);
     void CreateLidar(gz::sim::Entity entity,
                      gz::sim::EntityComponentManager& ecm);
 
@@ -114,6 +115,31 @@ private:
     bool updateOnPausedSim = false;
     bool publishLaserScan = false;
 
+    // Optional Gaussian noise configuration. Disabled by default so that, without a
+    // <noise> element, the lidar produces noise-free measurements (backward compatible).
+    // See README.md and https://github.com/RobotecAI/RobotecGPULidar/blob/main/docs/GaussianNoise.md
+    struct NoiseConfig
+    {
+        // Angular noise applied to the rays before raycasting (hitpoints stay on surfaces).
+        bool angularRayEnabled = false;
+        float angularRayMean = 0.0f;    // radians
+        float angularRayStDev = 0.0f;   // radians
+        rgl_axis_t angularRayAxis = RGL_AXIS_Z;
+
+        // Angular noise applied to the hitpoints after raycasting (hitpoints may leave surfaces).
+        bool angularHitpointEnabled = false;
+        float angularHitpointMean = 0.0f;   // radians
+        float angularHitpointStDev = 0.0f;  // radians
+        rgl_axis_t angularHitpointAxis = RGL_AXIS_Z;
+
+        // Distance noise applied to the hitpoints; std deviation grows linearly with range:
+        // st_dev = st_dev_base + hitpoint_distance * st_dev_rise_per_meter
+        bool distanceEnabled = false;
+        float distanceMean = 0.0f;                 // meters
+        float distanceStDevBase = 0.0f;            // meters
+        float distanceStDevRisePerMeter = 0.0f;    // meters per meter
+    } noiseConfig;
+
     gz::sim::Entity thisLidarEntity;
     gz::transport::Node::Publisher pointCloudPublisher;
     gz::transport::Node::Publisher laserScanPublisher;
@@ -129,6 +155,9 @@ private:
     rgl_node_t rglNodeFormatPointCloudSensor = nullptr;
     rgl_node_t rglNodeFormatPointCloudWorld = nullptr;
     rgl_node_t rglNodeToLidarFrame = nullptr;
+    rgl_node_t rglNodeNoiseAngularRay = nullptr;
+    rgl_node_t rglNodeNoiseAngularHitpoint = nullptr;
+    rgl_node_t rglNodeNoiseDistance = nullptr;
 
     std::chrono::steady_clock::duration raytraceIntervalTime;
     std::chrono::steady_clock::duration lastRaytraceTime{0};

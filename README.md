@@ -156,6 +156,8 @@ Inside the link entity in your model, add a custom sensor:
 
 - **update_on_paused_sim** - determines whether the lidar is active when the simulation is paused (optional, default: false).
 
+- **noise** - optional Gaussian noise applied to the measurements to mimic a real sensor. Disabled by default (without this element the lidar is noise-free). Described below.
+
 - **pattern_\<type\>** - definition of the lidar firing pattern. Each type has different parameters described below.
 
 ### Pattern types:
@@ -242,6 +244,70 @@ Inside the link entity in your model, add a custom sensor:
       </horizontal>
   </pattern_lidar2d>
   ```
+
+### Noise
+
+By default the plugin produces perfect, noise-free measurements. Real lidars have measurement
+noise, and its absence can be problematic for downstream algorithms: noise-free returns from a flat
+surface are *exactly* coplanar, which can break SLAM/registration heuristics that fit local planes
+and reject degenerate (zero-thickness) ones.
+
+The optional `<noise>` element exposes the three Gaussian noise models provided by
+[RobotecGPULidar](https://github.com/RobotecAI/RobotecGPULidar/blob/main/docs/GaussianNoise.md).
+Each sub-element is independent and optional; omit the ones you do not need.
+
+```xml
+<noise>
+  <!-- Angular noise applied to the rays before raycasting.
+       Hitpoints remain on obstacle surfaces (models beam-pointing jitter). -->
+  <angular_ray>
+    <mean>0.0</mean>          <!-- radians, default 0 -->
+    <st_dev>0.000175</st_dev> <!-- radians, default 0 -->
+    <axis>z</axis>            <!-- x | y | z, default z -->
+  </angular_ray>
+
+  <!-- Angular noise applied to the hitpoints after raycasting.
+       Hitpoints may leave obstacle surfaces. -->
+  <angular_hitpoint>
+    <mean>0.0</mean>          <!-- radians, default 0 -->
+    <st_dev>0.0</st_dev>      <!-- radians, default 0 -->
+    <axis>z</axis>            <!-- x | y | z, default z -->
+  </angular_hitpoint>
+
+  <!-- Distance noise applied to the hitpoints. The standard deviation grows with range:
+       st_dev = st_dev_base + hitpoint_distance * st_dev_rise_per_meter -->
+  <distance>
+    <mean>0.0</mean>                          <!-- meters, default 0 -->
+    <st_dev_base>0.008</st_dev_base>          <!-- meters, default 0 -->
+    <st_dev_rise_per_meter>0.0006</st_dev_rise_per_meter> <!-- meters/meter, default 0 -->
+  </distance>
+</noise>
+```
+
+The pipeline placement is handled automatically: `angular_ray` noise is inserted before the
+raytrace node, while `angular_hitpoint` and `distance` noise are inserted immediately after it
+(so they also affect the published `LaserScan` distances).
+
+#### Example: Ouster OS0
+
+The values below are derived from the [Ouster OS0 datasheet (rev 7p1)](https://ouster.com/):
+- *Range Precision* ±0.8 cm (near) to ±4 cm (far, ≈50 m) → `st_dev_base = 0.008`,
+  `st_dev_rise_per_meter ≈ (0.04 - 0.008) / 50 ≈ 0.0006`. The ±2.5 cm *Range Accuracy* is a
+  systematic bias rather than random noise, so the mean is left at 0.
+- *Angular Sampling Accuracy* ±0.01° → `st_dev = 0.01° ≈ 0.000175 rad`.
+
+```xml
+<noise>
+  <angular_ray>
+    <st_dev>0.000175</st_dev>
+    <axis>z</axis>
+  </angular_ray>
+  <distance>
+    <st_dev_base>0.008</st_dev_base>
+    <st_dev_rise_per_meter>0.0006</st_dev_rise_per_meter>
+  </distance>
+</noise>
+```
 
 ## How to visualize in Gazebo
 To enable non-uniform point clouds visualization in Gazebo Fortress that are produced by `RGLServerPlugin`, we port [PointCloud gui plugin](https://github.com/gazebosim/gz-gui/tree/gz-gui7/src/plugins/point_cloud) from Gazebo Garden and create `RGLVisualize`. It reimplements the minimal functionality of receiving PointCloudPacked messages (in a world coordinate frame) and rendering them in the scene.

@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <cctype>
 #include <cstdio>
+#include <string>
 
 #include "RGLServerPluginInstance.hh"
 #include "Utils.hh"
@@ -25,8 +27,42 @@
 #define PARAM_FRAME_ID "frame"
 #define PARAM_UPDATE_ON_PAUSED_SIM_ID "update_on_paused_sim"
 
+#define PARAM_NOISE_ID "noise"
+#define PARAM_NOISE_ANGULAR_RAY_ID "angular_ray"
+#define PARAM_NOISE_ANGULAR_HITPOINT_ID "angular_hitpoint"
+#define PARAM_NOISE_DISTANCE_ID "distance"
+#define PARAM_NOISE_MEAN_ID "mean"
+#define PARAM_NOISE_ST_DEV_ID "st_dev"
+#define PARAM_NOISE_ST_DEV_BASE_ID "st_dev_base"
+#define PARAM_NOISE_ST_DEV_RISE_PER_METER_ID "st_dev_rise_per_meter"
+#define PARAM_NOISE_AXIS_ID "axis"
+
 namespace rgl
 {
+
+namespace
+{
+// Parses an axis name ("x", "y" or "z", case-insensitive) into rgl_axis_t.
+// Returns false if the name is not recognized.
+bool ParseAxis(const std::string& name, rgl_axis_t& axis)
+{
+    std::string lowered;
+    lowered.reserve(name.size());
+    for (char c : name) {
+        lowered.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    if (lowered == "x") {
+        axis = RGL_AXIS_X;
+    } else if (lowered == "y") {
+        axis = RGL_AXIS_Y;
+    } else if (lowered == "z") {
+        axis = RGL_AXIS_Z;
+    } else {
+        return false;
+    }
+    return true;
+}
+}  // namespace
 
 bool RGLServerPluginInstance::LoadConfiguration(const std::shared_ptr<const sdf::Element>& sdf)
 {
@@ -91,6 +127,56 @@ bool RGLServerPluginInstance::LoadConfiguration(const std::shared_ptr<const sdf:
         scanHSamples = lidarPatternSampleSize;
     }
 
+    if (!LoadNoiseConfiguration(sdf)) {
+        return false;
+    }
+
+    return true;
+}
+
+bool RGLServerPluginInstance::LoadNoiseConfiguration(const std::shared_ptr<const sdf::Element>& sdf)
+{
+    // The <noise> element is optional. When absent, the lidar produces noise-free measurements.
+    if (!sdf->HasElement(PARAM_NOISE_ID)) {
+        return true;
+    }
+    auto noiseElement = sdf->FindElement(PARAM_NOISE_ID);
+
+    if (noiseElement->HasElement(PARAM_NOISE_ANGULAR_RAY_ID)) {
+        auto element = noiseElement->FindElement(PARAM_NOISE_ANGULAR_RAY_ID);
+        noiseConfig.angularRayEnabled = true;
+        noiseConfig.angularRayMean = element->Get<float>(PARAM_NOISE_MEAN_ID, 0.0f).first;
+        noiseConfig.angularRayStDev = element->Get<float>(PARAM_NOISE_ST_DEV_ID, 0.0f).first;
+        std::string axis = element->Get<std::string>(PARAM_NOISE_AXIS_ID, "z").first;
+        if (!ParseAxis(axis, noiseConfig.angularRayAxis)) {
+            gzerr << "Invalid '" << PARAM_NOISE_AXIS_ID << "' value '" << axis << "' in <"
+                  << PARAM_NOISE_ANGULAR_RAY_ID << ">. Expected 'x', 'y' or 'z'. Disabling plugin.\n";
+            return false;
+        }
+    }
+
+    if (noiseElement->HasElement(PARAM_NOISE_ANGULAR_HITPOINT_ID)) {
+        auto element = noiseElement->FindElement(PARAM_NOISE_ANGULAR_HITPOINT_ID);
+        noiseConfig.angularHitpointEnabled = true;
+        noiseConfig.angularHitpointMean = element->Get<float>(PARAM_NOISE_MEAN_ID, 0.0f).first;
+        noiseConfig.angularHitpointStDev = element->Get<float>(PARAM_NOISE_ST_DEV_ID, 0.0f).first;
+        std::string axis = element->Get<std::string>(PARAM_NOISE_AXIS_ID, "z").first;
+        if (!ParseAxis(axis, noiseConfig.angularHitpointAxis)) {
+            gzerr << "Invalid '" << PARAM_NOISE_AXIS_ID << "' value '" << axis << "' in <"
+                  << PARAM_NOISE_ANGULAR_HITPOINT_ID << ">. Expected 'x', 'y' or 'z'. Disabling plugin.\n";
+            return false;
+        }
+    }
+
+    if (noiseElement->HasElement(PARAM_NOISE_DISTANCE_ID)) {
+        auto element = noiseElement->FindElement(PARAM_NOISE_DISTANCE_ID);
+        noiseConfig.distanceEnabled = true;
+        noiseConfig.distanceMean = element->Get<float>(PARAM_NOISE_MEAN_ID, 0.0f).first;
+        noiseConfig.distanceStDevBase = element->Get<float>(PARAM_NOISE_ST_DEV_BASE_ID, 0.0f).first;
+        noiseConfig.distanceStDevRisePerMeter =
+            element->Get<float>(PARAM_NOISE_ST_DEV_RISE_PER_METER_ID, 0.0f).first;
+    }
+
     return true;
 }
 
@@ -138,10 +224,64 @@ void RGLServerPluginInstance::CreateLidar(gz::sim::Entity entity,
         return;
     }
 
+    if (noiseConfig.angularRayEnabled &&
+        !CheckRGL(rgl_node_gaussian_noise_angular_ray(&rglNodeNoiseAngularRay,
+                                                      noiseConfig.angularRayMean,
+                                                      noiseConfig.angularRayStDev,
+                                                      noiseConfig.angularRayAxis))) {
+        gzerr << "Failed to create angular ray noise node. Disabling plugin.\n";
+        return;
+    }
+    if (noiseConfig.angularHitpointEnabled &&
+        !CheckRGL(rgl_node_gaussian_noise_angular_hitpoint(&rglNodeNoiseAngularHitpoint,
+                                                           noiseConfig.angularHitpointMean,
+                                                           noiseConfig.angularHitpointStDev,
+                                                           noiseConfig.angularHitpointAxis))) {
+        gzerr << "Failed to create angular hitpoint noise node. Disabling plugin.\n";
+        return;
+    }
+    if (noiseConfig.distanceEnabled &&
+        !CheckRGL(rgl_node_gaussian_noise_distance(&rglNodeNoiseDistance,
+                                                   noiseConfig.distanceMean,
+                                                   noiseConfig.distanceStDevBase,
+                                                   noiseConfig.distanceStDevRisePerMeter))) {
+        gzerr << "Failed to create distance noise node. Disabling plugin.\n";
+        return;
+    }
+
+    // Ray pipeline: rays_from_mat3x4f -> set_range -> lidar_pose -> [angular_ray_noise] -> raytrace.
+    // Angular ray noise perturbs the ray directions before raycasting, so hitpoints stay on surfaces.
+    rgl_node_t rayBranchTail = rglNodeLidarPose;
+    if (noiseConfig.angularRayEnabled) {
+        if (!CheckRGL(rgl_graph_node_add_child(rayBranchTail, rglNodeNoiseAngularRay))) {
+            gzerr << "Failed to connect RGL nodes when initializing lidar. Disabling plugin.\n";
+            return;
+        }
+        rayBranchTail = rglNodeNoiseAngularRay;
+    }
+
+    // Point pipeline: raytrace -> [angular_hitpoint_noise] -> [distance_noise] -> {compact, laser scan}.
+    // Hitpoint noise must be applied right after raytrace, before any node that modifies XYZ.
+    rgl_node_t pointBranchHead = rglNodeRaytrace;
+    if (noiseConfig.angularHitpointEnabled) {
+        if (!CheckRGL(rgl_graph_node_add_child(pointBranchHead, rglNodeNoiseAngularHitpoint))) {
+            gzerr << "Failed to connect RGL nodes when initializing lidar. Disabling plugin.\n";
+            return;
+        }
+        pointBranchHead = rglNodeNoiseAngularHitpoint;
+    }
+    if (noiseConfig.distanceEnabled) {
+        if (!CheckRGL(rgl_graph_node_add_child(pointBranchHead, rglNodeNoiseDistance))) {
+            gzerr << "Failed to connect RGL nodes when initializing lidar. Disabling plugin.\n";
+            return;
+        }
+        pointBranchHead = rglNodeNoiseDistance;
+    }
+
     if (!CheckRGL(rgl_graph_node_add_child(rglNodesUseRays.front(), rglNodeSetRange)) ||
         !CheckRGL(rgl_graph_node_add_child(rglNodeSetRange, rglNodeLidarPose)) ||
-        !CheckRGL(rgl_graph_node_add_child(rglNodeLidarPose, rglNodeRaytrace)) ||
-        !CheckRGL(rgl_graph_node_add_child(rglNodeRaytrace, rglNodeCompact)) ||
+        !CheckRGL(rgl_graph_node_add_child(rayBranchTail, rglNodeRaytrace)) ||
+        !CheckRGL(rgl_graph_node_add_child(pointBranchHead, rglNodeCompact)) ||
         !CheckRGL(rgl_graph_node_add_child(rglNodeCompact, rglNodeFormatPointCloudWorld))) {
 
         gzerr << "Failed to connect RGL nodes when initializing lidar. Disabling plugin.\n";
@@ -149,7 +289,7 @@ void RGLServerPluginInstance::CreateLidar(gz::sim::Entity entity,
     }
 
     if (publishLaserScan) {
-        if(!CheckRGL(rgl_graph_node_add_child(rglNodeRaytrace, rglNodeYieldLaserScan)) ||
+        if(!CheckRGL(rgl_graph_node_add_child(pointBranchHead, rglNodeYieldLaserScan)) ||
            // Optimization: rglNodeYieldLaserScan should be prioritized because it will be requested first
            !CheckRGL(rgl_graph_node_set_priority(rglNodeYieldLaserScan, 1))) {
             gzerr << "Failed to connect RGL nodes when initializing lidar. Disabling plugin.\n";
